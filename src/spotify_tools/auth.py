@@ -55,11 +55,14 @@ def _cache_path(name: str) -> Path:
     return cache_home / "spotify-tools" / name
 
 
-def _build_client(scope: str, cache_name: str) -> spotipy.Spotify:
+def _build_client(
+    scope: str, cache_name: str, **client_options: int
+) -> spotipy.Spotify:
     _load_credentials()
     cache_path = _cache_path(cache_name)
     cache_path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     return spotipy.Spotify(
+        **client_options,
         auth_manager=SpotifyOAuth(
             client_id=os.environ["SPOTIFY_CLIENT_ID"],
             client_secret=os.environ["SPOTIFY_CLIENT_SECRET"],
@@ -67,13 +70,15 @@ def _build_client(scope: str, cache_name: str) -> spotipy.Spotify:
             scope=scope,
             cache_path=str(cache_path),
             open_browser=True,
-        )
+        ),
     )
 
 
-def get_client() -> spotipy.Spotify:
+def get_client(*, retry_writes: bool = True) -> spotipy.Spotify:
     """Return an authenticated Spotify client via OAuth (read/write scope)."""
-    return _build_client(_SCOPES, "oauth")
+    # Spotipy retries POST and PUT by default, even if a write already succeeded.
+    options = {} if retry_writes else {"retries": 0, "status_retries": 0}
+    return _build_client(_SCOPES, "oauth", **options)
 
 
 def get_readonly_client() -> spotipy.Spotify:

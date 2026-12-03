@@ -1,11 +1,14 @@
 """Playlist read/write operations."""
 
+from collections.abc import Callable
 from dataclasses import dataclass
+from time import sleep
 from typing import Any
 
 import spotipy
 
 LIKED_SONGS_ID = "__liked_songs__"
+_PROPAGATION_DELAYS = (0, 0.25, 0.5, 1, 2, 4, 8)
 
 
 @dataclass
@@ -36,6 +39,97 @@ class PlaylistDetails:
 
 class NotPlaylistOwnerError(Exception):
     """Raised when an operation targets a playlist not owned by the current user."""
+
+
+class PlaylistChangedError(Exception):
+    """Raised when a playlist changes during a guarded operation."""
+
+
+@dataclass(frozen=True)
+class PlaylistEntry:
+    uri: str | None
+    added_at: str | None
+    added_by: str | None
+
+
+def playlist_snapshot(sp: spotipy.Spotify, playlist_id: str) -> str:
+    snapshot: str = sp.playlist(playlist_id, fields="snapshot_id")["snapshot_id"]
+    return snapshot
+
+
+def require_playlist_snapshot(
+    sp: spotipy.Spotify,
+    playlist_id: str,
+    expected: str,
+    *,
+    previous: set[str] | None = None,
+    entries: list[PlaylistEntry] | None = None,
+) -> None:
+    # A read may still return an earlier snapshot after a successful write.
+    for delay in _PROPAGATION_DELAYS:
+        if delay:
+            sleep(delay)
+        actual = playlist_snapshot(sp, playlist_id)
+        if actual == expected:
+            return
+        if previous is None or actual not in previous:
+            raise PlaylistChangedError(
+                "Playlist changed. Run again to preview its state."
+            )
+        if entries is not None:
+            observed, actual_entries = read_playlist_entries(sp, playlist_id)
+            if observed != expected and observed not in previous:
+                raise PlaylistChangedError(
+                    "Playlist changed. Run again to preview its state."
+                )
+            if actual_entries == entries:
+                return
+    raise PlaylistChangedError(
+        "Spotify has not exposed the latest write yet. Wait before previewing again."
+    )
+
+
+def read_playlist_entries(
+    sp: spotipy.Spotify, playlist_id: str
+) -> tuple[str, list[PlaylistEntry]]:
+    """Read all positions, including episodes, local and unavailable entries."""
+    snapshot = playlist_snapshot(sp, playlist_id)
+    entries: list[PlaylistEntry] = []
+    response = sp.playlist_items(playlist_id)
+    while response:
+        for row in response["items"]:
+            item = (row.get("item") if "item" in row else row.get("track")) or {}
+            original_uri = (item.get("linked_from") or {}).get("uri")
+            entries.append(
+                PlaylistEntry(
+                    original_uri or item.get("uri"),
+                    row.get("added_at"),
+                    (row.get("added_by") or {}).get("id"),
+                )
+            )
+        response = sp.next(response) if response["next"] else None
+    require_playlist_snapshot(sp, playlist_id, snapshot)
+    return snapshot, entries
+
+
+def verify_playlist_entries(
+    sp: spotipy.Spotify,
+    playlist_id: str,
+    matches: Callable[[list[PlaylistEntry]], bool],
+) -> tuple[str, list[PlaylistEntry]]:
+    # The items and snapshot endpoints can expose a write at different times.
+    for delay in _PROPAGATION_DELAYS:
+        if delay:
+            sleep(delay)
+        try:
+            snapshot, entries = read_playlist_entries(sp, playlist_id)
+        except PlaylistChangedError:
+            continue
+        if matches(entries):
+            return snapshot, entries
+    raise PlaylistChangedError(
+        "Final playlist order or item count does not match the plan."
+    )
 
 
 def _to_track(t: dict[str, Any]) -> Track:

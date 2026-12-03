@@ -2,7 +2,7 @@
 
 from typing import Any
 
-from spotify_tools.reorder import apply_moves, compute_moves
+from spotify_tools.reorder import apply_moves, combine_adjacent_moves, compute_moves
 
 
 def _simulate(current: list[str], moves: list[tuple[int, int]]) -> list[str]:
@@ -71,3 +71,7 @@ def test_apply_moves_computes_insert_before_for_forward_and_backward_moves() -> 
     assert sp.calls[0]["insert_before"] == 4  # forward move: to_idx + 1
     assert sp.calls[1]["insert_before"] == 2  # backward move: to_idx
     assert sp.calls[1]["snapshot_id"] == "1"  # chained from the previous call's result
+
+
+def test_combine_adjacent_moves_leaves_moves_to_higher_indices_separate() -> None:
+    assert combine_adjacent_moves([(0, 2), (1, 3)]) == [(0, 2, 1), (1, 3, 1)]
