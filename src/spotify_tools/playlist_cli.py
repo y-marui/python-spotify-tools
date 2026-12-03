@@ -2,6 +2,7 @@
 
 import re
 import sys
+from pathlib import Path
 from typing import Annotated, NoReturn
 from urllib.parse import urlsplit
 
@@ -9,6 +10,7 @@ import spotipy
 import typer
 
 from spotify_tools import __version__
+from spotify_tools.append import append_journal, append_verified, recover_append
 from spotify_tools.auth import get_client
 from spotify_tools.groups import (
     PlaylistRule,
@@ -21,7 +23,6 @@ from spotify_tools.playlist import (
     PlaylistChangedError,
     PlaylistDetails,
     PlaylistEntry,
-    add_tracks,
     create_playlist,
     get_playlist_details,
     read_playlist_entries,
@@ -343,36 +344,38 @@ def add_command(
     sp = get_client(retry_writes=False)
     details = _authorize_track_edit(sp, playlist_id)
     try:
-        snapshot, before = read_playlist_entries(sp, details.id)
-        existing = [entry.uri for entry in before]
-        seen = set(existing)
-        planned = []
-        typer.echo(f"Append to '{details.name}' ({details.id}):")
-        for uri in uris:
-            if uri in seen:
-                typer.echo(f"  Skip duplicate: {uri}")
-                continue
-            seen.add(uri)
-            planned.append(uri)
-            typer.echo(f"  Add: {uri}")
-        if not planned:
-            typer.echo("No tracks to add.")
-            return
-        if not _confirm("\nProceed?", yes):
-            typer.echo("Cancelled.")
-            return
-        _authorize_track_edit(sp, details.id)
-        add_tracks(sp, details.id, planned, snapshot_id=snapshot)
-        count = verify_playlist_entries(
-            sp,
-            details.id,
-            lambda entries: (
-                entries[: len(before)] == before
-                and [entry.uri for entry in entries[len(before) :]] == planned
-            ),
-        )
-    except (PlaylistChangedError, spotipy.SpotifyException) as exc:
+        with append_journal(details.id) as journal:
+            _run_append(sp, details, journal, uris, yes)
+    except (OSError, PlaylistChangedError, spotipy.SpotifyException) as exc:
         _track_edit_error(str(exc))
+
+
+def _run_append(
+    sp: spotipy.Spotify,
+    details: PlaylistDetails,
+    journal: Path,
+    uris: list[str],
+    yes: bool,
+) -> None:
+    snapshot, before = recover_append(sp, details.id, journal)
+    seen = {entry.uri for entry in before}
+    planned = []
+    typer.echo(f"Append to '{details.name}' ({details.id}):")
+    for uri in uris:
+        if uri in seen:
+            typer.echo(f"  Skip duplicate: {uri}")
+            continue
+        seen.add(uri)
+        planned.append(uri)
+        typer.echo(f"  Add: {uri}")
+    if not planned:
+        typer.echo("No tracks to add.")
+        return
+    if not _confirm("\nProceed?", yes):
+        typer.echo("Cancelled.")
+        return
+    _authorize_track_edit(sp, details.id)
+    count = append_verified(sp, details.id, journal, snapshot, before, planned)
     typer.echo(f"Verified {len(planned)} additions and {count} total items.")
 
 
@@ -462,15 +465,19 @@ def reorder_command(
             return
         _authorize_track_edit(sp, details.id)
         apply_moves(
-            sp, details.id, compute_moves(original, target), snapshot_id=snapshot
+            sp,
+            details.id,
+            compute_moves(original, target),
+            snapshot_id=snapshot,
+            entries=before,
         )
         expected = [before[i] for i in target]
-        count = verify_playlist_entries(
+        _, after = verify_playlist_entries(
             sp, details.id, lambda entries: entries == expected
         )
     except (PlaylistChangedError, spotipy.SpotifyException) as exc:
         _track_edit_error(str(exc))
-    typer.echo(f"Verified the order of all {count} items.")
+    typer.echo(f"Verified the order of all {len(after)} items.")
 
 
 def main() -> None:

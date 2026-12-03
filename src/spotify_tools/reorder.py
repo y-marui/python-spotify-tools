@@ -4,7 +4,10 @@ from typing import TypeVar
 
 import spotipy
 
-from spotify_tools.playlist import require_playlist_snapshot
+from spotify_tools.playlist import (
+    PlaylistEntry,
+    require_playlist_snapshot,
+)
 
 _Item = TypeVar("_Item")
 
@@ -35,7 +38,11 @@ def combine_adjacent_moves(
     for source, target in moves:
         if ranges:
             start, destination, length = ranges[-1]
-            if source == start + length and target == destination + length:
+            if (
+                destination < start
+                and source == start + length
+                and target == destination + length
+            ):
                 ranges[-1] = (start, destination, length + 1)
                 continue
         ranges.append((source, target, 1))
@@ -48,10 +55,12 @@ def apply_moves(
     moves: list[tuple[int, int]],
     *,
     snapshot_id: str | None = None,
+    entries: list[PlaylistEntry] | None = None,
 ) -> None:
     """Execute precomputed (from_index, to_index) moves against a live playlist."""
     guarded = snapshot_id is not None
     previous: set[str] = set()
+    current = entries.copy() if entries is not None else None
     ranges = (
         combine_adjacent_moves(moves)
         if guarded
@@ -59,7 +68,9 @@ def apply_moves(
     )
     for from_idx, to_idx, length in ranges:
         if guarded and snapshot_id is not None:
-            require_playlist_snapshot(sp, playlist_id, snapshot_id, previous=previous)
+            require_playlist_snapshot(
+                sp, playlist_id, snapshot_id, previous=previous, entries=current
+            )
             previous.add(snapshot_id)
         insert_before = to_idx if to_idx <= from_idx else to_idx + 1
         result = sp.playlist_reorder_items(
@@ -70,3 +81,7 @@ def apply_moves(
             snapshot_id=snapshot_id,
         )
         snapshot_id = result["snapshot_id"]
+        if current is not None:
+            moved = current[from_idx : from_idx + length]
+            del current[from_idx : from_idx + length]
+            current[to_idx:to_idx] = moved

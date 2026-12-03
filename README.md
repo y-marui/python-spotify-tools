@@ -142,6 +142,8 @@ For `reorder`, add `@3` to a URL or URI to select the item currently at playlist
 
 Both commands enforce ownership and group protection, display their plan before confirmation, check the snapshot before writing, and verify the final result. `--yes` skips the prompt.
 
+Before each append batch, the CLI records the pending batch in Spotify Tools’ local state directory. On a retry, it waits for those items to become visible before allowing another write. If the previous append remains unconfirmed, compare the playlist with the pending batch before clearing the journal file named in the error.
+
 ### reorder-by-key
 
 A write command that reorders a playlist in-place into Camelot Wheel (harmonic mixing) order, starting from the first track's key and walking the rest in adjacent-key priority.

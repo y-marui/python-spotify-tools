@@ -63,6 +63,7 @@ def require_playlist_snapshot(
     expected: str,
     *,
     previous: set[str] | None = None,
+    entries: list[PlaylistEntry] | None = None,
 ) -> None:
     # A read may still return an earlier snapshot after a successful write.
     for delay in _PROPAGATION_DELAYS:
@@ -75,6 +76,14 @@ def require_playlist_snapshot(
             raise PlaylistChangedError(
                 "Playlist changed. Run again to preview its state."
             )
+        if entries is not None:
+            observed, actual_entries = read_playlist_entries(sp, playlist_id)
+            if observed != expected and observed not in previous:
+                raise PlaylistChangedError(
+                    "Playlist changed. Run again to preview its state."
+                )
+            if actual_entries == entries:
+                return
     raise PlaylistChangedError(
         "Spotify has not exposed the latest write yet. Wait before previewing again."
     )
@@ -107,17 +116,17 @@ def verify_playlist_entries(
     sp: spotipy.Spotify,
     playlist_id: str,
     matches: Callable[[list[PlaylistEntry]], bool],
-) -> int:
+) -> tuple[str, list[PlaylistEntry]]:
     # The items and snapshot endpoints can expose a write at different times.
     for delay in _PROPAGATION_DELAYS:
         if delay:
             sleep(delay)
         try:
-            _, entries = read_playlist_entries(sp, playlist_id)
+            snapshot, entries = read_playlist_entries(sp, playlist_id)
         except PlaylistChangedError:
             continue
         if matches(entries):
-            return len(entries)
+            return snapshot, entries
     raise PlaylistChangedError(
         "Final playlist order or item count does not match the plan."
     )
@@ -264,22 +273,10 @@ def require_owned_by_current_user(
         )
 
 
-def add_tracks(
-    sp: spotipy.Spotify,
-    playlist_id: str,
-    uris: list[str],
-    *,
-    snapshot_id: str | None = None,
-) -> None:
+def add_tracks(sp: spotipy.Spotify, playlist_id: str, uris: list[str]) -> None:
     """Add tracks to a playlist (max 100 per request)."""
-    previous: set[str] = set()
     for i in range(0, len(uris), 100):
-        if snapshot_id is not None:
-            require_playlist_snapshot(sp, playlist_id, snapshot_id, previous=previous)
-            previous.add(snapshot_id)
-        result = sp.playlist_add_items(playlist_id, uris[i : i + 100])
-        if snapshot_id is not None:
-            snapshot_id = result["snapshot_id"]
+        sp.playlist_add_items(playlist_id, uris[i : i + 100])
 
 
 def remove_tracks(sp: spotipy.Spotify, playlist_id: str, uris: list[str]) -> None:

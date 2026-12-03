@@ -499,7 +499,9 @@ def _use_track_client(monkeypatch: pytest.MonkeyPatch, sp: TrackSpotify) -> None
 
 def test_add_resumes_after_an_applied_batch_loses_response(
     monkeypatch: pytest.MonkeyPatch,
+    tmp_path,
 ) -> None:
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path))
     sp = TrackSpotify([_uri(0)])
     sp.fail_after_add = True
     _use_track_client(monkeypatch, sp)
@@ -510,9 +512,13 @@ def test_add_resumes_after_an_applied_batch_loses_response(
     assert first.exit_code == 1
     assert len(sp.rows) == 101
 
+    sp.stale_items_once = True
+    waits: list[float] = []
+    monkeypatch.setattr(playlist, "sleep", waits.append)
     second = runner.invoke(app, args)
     assert second.exit_code == 0, second.output
     assert "Verified 1 additions and 102 total items" in second.output
+    assert waits == [0.25]
     assert [row["item"]["uri"] for row in sp.rows] == [_uri(i) for i in range(102)]
 
 
@@ -561,11 +567,11 @@ def test_reorder_reports_unmatched_without_writing(
     assert not sp.moves
 
 
-def test_reorder_waits_for_acknowledged_snapshots_between_moves(
+def test_reorder_uses_intermediate_order_when_metadata_is_stale(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     sp = TrackSpotify([_uri(1), _uri(2), _uri(3)])
-    sp.move_snapshot_reads = ["0", "0"]
+    sp.move_snapshot_reads = ["0"] * 12
     _use_track_client(monkeypatch, sp)
     waits: list[float] = []
     monkeypatch.setattr(playlist, "sleep", waits.append)
@@ -574,7 +580,7 @@ def test_reorder_waits_for_acknowledged_snapshots_between_moves(
 
     assert result.exit_code == 0, result.output
     assert sp.moves == [(2, 0), (2, 1)]
-    assert waits == [0.25, 0.5]
+    assert waits == []
     assert "Verified the order of all 3 items" in result.output
 
 
@@ -599,7 +605,11 @@ def test_reorder_stops_when_acknowledged_snapshot_does_not_become_visible(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     sp = TrackSpotify([_uri(1), _uri(2), _uri(3)])
-    sp.move_snapshot_reads = ["0"] * 7
+    stale_rows = sp.rows.copy()
+    sp.move_snapshot_reads = ["0"] * 25
+    monkeypatch.setattr(
+        sp, "playlist_items", lambda playlist_id: {"items": stale_rows, "next": None}
+    )
     _use_track_client(monkeypatch, sp)
     waits: list[float] = []
     monkeypatch.setattr(playlist, "sleep", waits.append)
@@ -614,7 +624,9 @@ def test_reorder_stops_when_acknowledged_snapshot_does_not_become_visible(
 
 def test_add_verifies_visible_items_when_final_snapshot_is_still_stale(
     monkeypatch: pytest.MonkeyPatch,
+    tmp_path,
 ) -> None:
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path))
     sp = TrackSpotify([])
     sp.add_snapshot_reads = ["0"] * 10
     sp.stale_items_once = True
@@ -643,3 +655,29 @@ def test_reorder_moves_consecutive_movements_with_one_spotify_write(
     assert sp.moves == [(2, 0)]
     assert sp.range_lengths == [3]
     assert [row["item"]["uri"] for row in sp.rows] == [_uri(i) for i in (3, 4, 5, 1, 2)]
+
+
+def test_add_does_not_resend_pending_batch_while_items_are_stale(
+    monkeypatch: pytest.MonkeyPatch, tmp_path
+) -> None:
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path))
+    sp = TrackSpotify([])
+    sp.fail_after_add = True
+    _use_track_client(monkeypatch, sp)
+    monkeypatch.setattr(playlist, "sleep", lambda seconds: None)
+    args = ["add", "abc", _uri(1), "--yes"]
+
+    assert runner.invoke(app, args).exit_code == 1
+    original = sp.playlist_items
+    monkeypatch.setattr(sp, "playlist_items", lambda pid: {"items": [], "next": None})
+    blocked = runner.invoke(app, args)
+
+    assert blocked.exit_code == 1
+    assert "Previous append is unconfirmed" in blocked.output
+    assert sp.version == 1
+
+    monkeypatch.setattr(sp, "playlist_items", original)
+    recovered = runner.invoke(app, args)
+    assert recovered.exit_code == 0, recovered.output
+    assert "No tracks to add" in recovered.output
+    assert sp.version == 1
