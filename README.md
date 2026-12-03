@@ -131,6 +131,17 @@ uv run spotify-playlist update <playlist-id> --description "Updated description"
 - `update` errors out and changes nothing if no field to update is given
 - After writing, it re-fetches and displays the actual name/description/public/collaborative state so you can verify the write; it warns if the result doesn't match what was requested
 
+Use `add` to append track URLs or URIs in order. Exact URI duplicates are skipped, including when retrying after some batches were applied. Use `reorder` to put tracks in work-page order, passing each recording's movements together in the desired order.
+
+~~~sh
+spotify-playlist add PLAYLIST_ID 'https://open.spotify.com/track/0000000000000000000001' spotify:track:0000000000000000000002
+spotify-playlist reorder PLAYLIST_ID spotify:track:0000000000000000000002 'spotify:track:0000000000000000000001@3'
+~~~
+
+For `reorder`, add `@3` to a URL or URI to select the item currently at playlist position 3 (one-based). Without a position, each URI selects the first unused occurrence that has no explicit position selector. Unspecified items retain their relative order at the end. Any unmatched selector aborts the write. After an interrupted reorder, check current positions before reusing explicit selectors.
+
+Both commands enforce ownership and group protection, display their plan before confirmation, check the snapshot before writing, and verify the final result. `--yes` skips the prompt.
+
 ### reorder-by-key
 
 A write command that reorders a playlist in-place into Camelot Wheel (harmonic mixing) order, starting from the first track's key and walking the rest in adjacent-key priority.

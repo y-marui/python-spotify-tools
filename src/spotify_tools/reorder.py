@@ -1,9 +1,15 @@
 """In-place playlist reordering via the Spotify Web API."""
 
+from typing import TypeVar
+
 import spotipy
 
+from spotify_tools.playlist import require_playlist_snapshot
 
-def compute_moves(current: list[str], target: list[str]) -> list[tuple[int, int]]:
+_Item = TypeVar("_Item")
+
+
+def compute_moves(current: list[_Item], target: list[_Item]) -> list[tuple[int, int]]:
     """Compute a sequence of single-item (from_index, to_index) moves that
     transforms `current` into `target`.
 
@@ -22,11 +28,19 @@ def compute_moves(current: list[str], target: list[str]) -> list[tuple[int, int]
 
 
 def apply_moves(
-    sp: spotipy.Spotify, playlist_id: str, moves: list[tuple[int, int]]
-) -> None:
+    sp: spotipy.Spotify,
+    playlist_id: str,
+    moves: list[tuple[int, int]],
+    *,
+    snapshot_id: str | None = None,
+) -> str | None:
     """Execute precomputed (from_index, to_index) moves against a live playlist."""
-    snapshot_id = None
+    guarded = snapshot_id is not None
+    previous: set[str] = set()
     for from_idx, to_idx in moves:
+        if guarded and snapshot_id is not None:
+            require_playlist_snapshot(sp, playlist_id, snapshot_id, previous=previous)
+            previous.add(snapshot_id)
         insert_before = to_idx if to_idx <= from_idx else to_idx + 1
         result = sp.playlist_reorder_items(
             playlist_id,
@@ -36,3 +50,6 @@ def apply_moves(
             snapshot_id=snapshot_id,
         )
         snapshot_id = result["snapshot_id"]
+    if guarded and snapshot_id is not None:
+        require_playlist_snapshot(sp, playlist_id, snapshot_id, previous=previous)
+    return snapshot_id

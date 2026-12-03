@@ -4,8 +4,10 @@ ownership and playlist-group protection guards applied to updates."""
 from typing import Any
 
 import pytest
+from spotipy import SpotifyException
 from typer.testing import CliRunner
 
+from spotify_tools import playlist, playlist_cli
 from spotify_tools.groups import PlaylistRule, ProtectedPlaylistError
 from spotify_tools.playlist import NotPlaylistOwnerError
 from spotify_tools.playlist_cli import _run_create, _run_update, app
@@ -421,3 +423,181 @@ def test_update_command_leaves_untouched_flags_as_none(
         "public": None,
         "collaborative": None,
     }
+
+
+def _uri(number: int) -> str:
+    return f"spotify:track:{number:022d}"
+
+
+class TrackSpotify(FakeSpotify):
+    def __init__(self, uris: list[str | None]) -> None:
+        super().__init__(_playlist())
+        self.rows = [
+            {"item": {"uri": uri} if uri else None, "added_at": str(i)}
+            for i, uri in enumerate(uris)
+        ]
+        self.version = 0
+        self.fail_after_add = False
+        self.snapshot_reads: list[str] = []
+        self.move_snapshot_reads: list[str] = []
+        self.moves: list[tuple[int, int]] = []
+
+    def playlist(self, playlist_id: str, fields: str | None = None) -> dict[str, Any]:
+        snapshot = str(self.version)
+        if fields == "snapshot_id" and self.snapshot_reads:
+            snapshot = self.snapshot_reads.pop(0)
+        return {**self._playlist, "snapshot_id": snapshot}
+
+    def playlist_items(self, playlist_id: str) -> dict[str, Any]:
+        return {"items": self.rows[:2], "next": len(self.rows) > 2}
+
+    def next(self, page: dict[str, Any]) -> dict[str, Any]:
+        return {"items": self.rows[2:], "next": None}
+
+    def playlist_add_items(self, playlist_id: str, uris: list[str]) -> dict[str, str]:
+        self.rows.extend({"item": {"uri": uri}, "added_at": "new"} for uri in uris)
+        self.version += 1
+        if self.fail_after_add:
+            self.fail_after_add = False
+            raise SpotifyException(503, -1, "Response lost after applying batch")
+        return {"snapshot_id": str(self.version)}
+
+    def playlist_reorder_items(
+        self,
+        playlist_id: str,
+        range_start: int,
+        insert_before: int,
+        range_length: int,
+        snapshot_id: str,
+    ) -> dict[str, str]:
+        assert snapshot_id == str(self.version)
+        assert range_length == 1
+        self.moves.append((range_start, insert_before))
+        self.rows.insert(insert_before, self.rows.pop(range_start))
+        self.snapshot_reads = self.move_snapshot_reads.copy()
+        self.version += 1
+        return {"snapshot_id": str(self.version)}
+
+
+def _use_track_client(monkeypatch: pytest.MonkeyPatch, sp: TrackSpotify) -> None:
+    def get_client(*, retry_writes: bool) -> TrackSpotify:
+        assert not retry_writes
+        return sp
+
+    monkeypatch.setattr(playlist_cli, "get_client", get_client)
+    monkeypatch.setattr(playlist_cli, "require_rules", list)
+
+
+def test_add_resumes_after_an_applied_batch_loses_response(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sp = TrackSpotify([_uri(0)])
+    sp.fail_after_add = True
+    _use_track_client(monkeypatch, sp)
+    url = "https://open.spotify.com/intl-ja/track/0000000000000000000001?si=abc"
+    args = ["add", "abc", url, *(_uri(i) for i in range(102)), "--yes"]
+
+    first = runner.invoke(app, args)
+    assert first.exit_code == 1
+    assert len(sp.rows) == 101
+
+    second = runner.invoke(app, args)
+    assert second.exit_code == 0, second.output
+    assert "Verified 1 additions and 102 total items" in second.output
+    assert [row["item"]["uri"] for row in sp.rows] == [_uri(i) for i in range(102)]
+
+
+def test_reorder_distinguishes_duplicate_positions_and_preserves_other_items(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sp = TrackSpotify([_uri(1), None, _uri(1), _uri(2)])
+    _use_track_client(monkeypatch, sp)
+
+    result = runner.invoke(app, ["reorder", "abc", _uri(1), f"{_uri(1)}@1", "--yes"])
+
+    assert result.exit_code == 0, result.output
+    assert [row["added_at"] for row in sp.rows] == ["2", "0", "1", "3"]
+    assert "Unspecified items" in result.output
+    assert "Verified the order of all 4 items" in result.output
+
+
+def test_reorder_aborts_if_snapshot_changed_after_preview(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sp = TrackSpotify([_uri(1), _uri(2)])
+    _use_track_client(monkeypatch, sp)
+
+    def confirm(prompt: str, skip: bool) -> bool:
+        sp.version += 1
+        return True
+
+    monkeypatch.setattr(playlist_cli, "_confirm", confirm)
+    result = runner.invoke(app, ["reorder", "abc", _uri(2)])
+
+    assert result.exit_code == 1
+    assert "Playlist changed" in result.output
+    assert not sp.moves
+
+
+def test_reorder_reports_unmatched_without_writing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sp = TrackSpotify([_uri(1), _uri(2)])
+    _use_track_client(monkeypatch, sp)
+
+    result = runner.invoke(app, ["reorder", "abc", _uri(2), _uri(3), "--yes"])
+
+    assert result.exit_code == 1
+    assert f"Unmatched: {_uri(3)}" in result.output
+    assert not sp.moves
+
+
+def test_reorder_waits_for_acknowledged_snapshots_between_moves_and_at_verification(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sp = TrackSpotify([_uri(1), _uri(2), _uri(3)])
+    sp.move_snapshot_reads = ["0", "0"]
+    _use_track_client(monkeypatch, sp)
+    waits: list[float] = []
+    monkeypatch.setattr(playlist, "sleep", waits.append)
+
+    result = runner.invoke(app, ["reorder", "abc", _uri(3), _uri(2), "--yes"])
+
+    assert result.exit_code == 0, result.output
+    assert sp.moves == [(2, 0), (2, 1)]
+    assert waits == [0.25, 0.5, 0.25, 0.5]
+    assert "Verified the order of all 3 items" in result.output
+
+
+def test_reorder_stops_before_next_move_on_an_unknown_snapshot(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sp = TrackSpotify([_uri(1), _uri(2), _uri(3)])
+    sp.move_snapshot_reads = ["external"]
+    _use_track_client(monkeypatch, sp)
+    waits: list[float] = []
+    monkeypatch.setattr(playlist, "sleep", waits.append)
+
+    result = runner.invoke(app, ["reorder", "abc", _uri(3), _uri(2), "--yes"])
+
+    assert result.exit_code == 1
+    assert "Playlist changed" in result.output
+    assert sp.moves == [(2, 0)]
+    assert waits == []
+
+
+def test_reorder_stops_when_acknowledged_snapshot_does_not_become_visible(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sp = TrackSpotify([_uri(1), _uri(2), _uri(3)])
+    sp.move_snapshot_reads = ["0"] * 5
+    _use_track_client(monkeypatch, sp)
+    waits: list[float] = []
+    monkeypatch.setattr(playlist, "sleep", waits.append)
+
+    result = runner.invoke(app, ["reorder", "abc", _uri(3), _uri(2), "--yes"])
+
+    assert result.exit_code == 1
+    assert "Spotify has not exposed the latest write yet" in result.output
+    assert sp.moves == [(2, 0)]
+    assert waits == [0.25, 0.5, 1, 2]
