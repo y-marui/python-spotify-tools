@@ -27,6 +27,7 @@ from spotify_tools.playlist import (
     read_playlist_entries,
     require_owned_by_current_user,
     update_playlist_details,
+    verify_playlist_entries,
 )
 from spotify_tools.reorder import apply_moves, compute_moves
 
@@ -361,16 +362,18 @@ def add_command(
             typer.echo("Cancelled.")
             return
         _authorize_track_edit(sp, details.id)
-        final_snapshot = add_tracks(sp, details.id, planned, snapshot_id=snapshot)
-        _, after = read_playlist_entries(sp, details.id, snapshot_id=final_snapshot)
+        add_tracks(sp, details.id, planned, snapshot_id=snapshot)
+        count = verify_playlist_entries(
+            sp,
+            details.id,
+            lambda entries: (
+                entries[: len(before)] == before
+                and [entry.uri for entry in entries[len(before) :]] == planned
+            ),
+        )
     except (PlaylistChangedError, spotipy.SpotifyException) as exc:
         _track_edit_error(str(exc))
-    if (
-        after[: len(before)] != before
-        or [e.uri for e in after[len(before) :]] != planned
-    ):
-        _track_edit_error("Final playlist does not match the planned additions.")
-    typer.echo(f"Verified {len(planned)} additions and {len(after)} total items.")
+    typer.echo(f"Verified {len(planned)} additions and {count} total items.")
 
 
 def _track_selector(value: str) -> tuple[str, int | None]:
@@ -458,15 +461,16 @@ def reorder_command(
             typer.echo("Cancelled.")
             return
         _authorize_track_edit(sp, details.id)
-        final_snapshot = apply_moves(
+        apply_moves(
             sp, details.id, compute_moves(original, target), snapshot_id=snapshot
         )
-        _, after = read_playlist_entries(sp, details.id, snapshot_id=final_snapshot)
+        expected = [before[i] for i in target]
+        count = verify_playlist_entries(
+            sp, details.id, lambda entries: entries == expected
+        )
     except (PlaylistChangedError, spotipy.SpotifyException) as exc:
         _track_edit_error(str(exc))
-    if after != [before[i] for i in target]:
-        _track_edit_error("Final playlist order or item count does not match the plan.")
-    typer.echo(f"Verified the order of all {len(after)} items.")
+    typer.echo(f"Verified the order of all {count} items.")
 
 
 def main() -> None:

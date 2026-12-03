@@ -33,7 +33,7 @@ def apply_moves(
     moves: list[tuple[int, int]],
     *,
     snapshot_id: str | None = None,
-) -> str | None:
+) -> None:
     """Execute precomputed (from_index, to_index) moves against a live playlist."""
     guarded = snapshot_id is not None
     previous: set[str] = set()
@@ -50,6 +50,3 @@ def apply_moves(
             snapshot_id=snapshot_id,
         )
         snapshot_id = result["snapshot_id"]
-    if guarded and snapshot_id is not None:
-        require_playlist_snapshot(sp, playlist_id, snapshot_id, previous=previous)
-    return snapshot_id

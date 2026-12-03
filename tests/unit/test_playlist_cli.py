@@ -440,6 +440,8 @@ class TrackSpotify(FakeSpotify):
         self.fail_after_add = False
         self.snapshot_reads: list[str] = []
         self.move_snapshot_reads: list[str] = []
+        self.add_snapshot_reads: list[str] = []
+        self.stale_items_once = False
         self.moves: list[tuple[int, int]] = []
 
     def playlist(self, playlist_id: str, fields: str | None = None) -> dict[str, Any]:
@@ -449,6 +451,9 @@ class TrackSpotify(FakeSpotify):
         return {**self._playlist, "snapshot_id": snapshot}
 
     def playlist_items(self, playlist_id: str) -> dict[str, Any]:
+        if self.stale_items_once and self.version > 0:
+            self.stale_items_once = False
+            return {"items": [], "next": None}
         return {"items": self.rows[:2], "next": len(self.rows) > 2}
 
     def next(self, page: dict[str, Any]) -> dict[str, Any]:
@@ -456,6 +461,7 @@ class TrackSpotify(FakeSpotify):
 
     def playlist_add_items(self, playlist_id: str, uris: list[str]) -> dict[str, str]:
         self.rows.extend({"item": {"uri": uri}, "added_at": "new"} for uri in uris)
+        self.snapshot_reads = self.add_snapshot_reads.copy()
         self.version += 1
         if self.fail_after_add:
             self.fail_after_add = False
@@ -552,7 +558,7 @@ def test_reorder_reports_unmatched_without_writing(
     assert not sp.moves
 
 
-def test_reorder_waits_for_acknowledged_snapshots_between_moves_and_at_verification(
+def test_reorder_waits_for_acknowledged_snapshots_between_moves(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     sp = TrackSpotify([_uri(1), _uri(2), _uri(3)])
@@ -565,7 +571,7 @@ def test_reorder_waits_for_acknowledged_snapshots_between_moves_and_at_verificat
 
     assert result.exit_code == 0, result.output
     assert sp.moves == [(2, 0), (2, 1)]
-    assert waits == [0.25, 0.5, 0.25, 0.5]
+    assert waits == [0.25, 0.5]
     assert "Verified the order of all 3 items" in result.output
 
 
@@ -590,7 +596,7 @@ def test_reorder_stops_when_acknowledged_snapshot_does_not_become_visible(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     sp = TrackSpotify([_uri(1), _uri(2), _uri(3)])
-    sp.move_snapshot_reads = ["0"] * 5
+    sp.move_snapshot_reads = ["0"] * 7
     _use_track_client(monkeypatch, sp)
     waits: list[float] = []
     monkeypatch.setattr(playlist, "sleep", waits.append)
@@ -600,4 +606,23 @@ def test_reorder_stops_when_acknowledged_snapshot_does_not_become_visible(
     assert result.exit_code == 1
     assert "Spotify has not exposed the latest write yet" in result.output
     assert sp.moves == [(2, 0)]
-    assert waits == [0.25, 0.5, 1, 2]
+    assert waits == [0.25, 0.5, 1, 2, 4, 8]
+
+
+def test_add_verifies_visible_items_when_final_snapshot_is_still_stale(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sp = TrackSpotify([])
+    sp.add_snapshot_reads = ["0"] * 10
+    sp.stale_items_once = True
+    _use_track_client(monkeypatch, sp)
+    waits: list[float] = []
+    monkeypatch.setattr(playlist, "sleep", waits.append)
+
+    result = runner.invoke(app, ["add", "abc", _uri(1), _uri(2), _uri(3), "--yes"])
+
+    assert result.exit_code == 0, result.output
+    assert "Verified 3 additions and 3 total items" in result.output
+    assert sp.version == 1
+    assert waits == [0.25]
+    assert sp.snapshot_reads == ["0"] * 6

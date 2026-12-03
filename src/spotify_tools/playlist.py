@@ -1,5 +1,6 @@
 """Playlist read/write operations."""
 
+from collections.abc import Callable
 from dataclasses import dataclass
 from time import sleep
 from typing import Any
@@ -7,6 +8,7 @@ from typing import Any
 import spotipy
 
 LIKED_SONGS_ID = "__liked_songs__"
+_PROPAGATION_DELAYS = (0, 0.25, 0.5, 1, 2, 4, 8)
 
 
 @dataclass
@@ -63,7 +65,7 @@ def require_playlist_snapshot(
     previous: set[str] | None = None,
 ) -> None:
     # A read may still return an earlier snapshot after a successful write.
-    for delay in (0, 0.25, 0.5, 1, 2):
+    for delay in _PROPAGATION_DELAYS:
         if delay:
             sleep(delay)
         actual = playlist_snapshot(sp, playlist_id)
@@ -79,12 +81,10 @@ def require_playlist_snapshot(
 
 
 def read_playlist_entries(
-    sp: spotipy.Spotify, playlist_id: str, *, snapshot_id: str | None = None
+    sp: spotipy.Spotify, playlist_id: str
 ) -> tuple[str, list[PlaylistEntry]]:
     """Read all positions, including episodes, local and unavailable entries."""
     snapshot = playlist_snapshot(sp, playlist_id)
-    if snapshot_id is not None and snapshot != snapshot_id:
-        raise PlaylistChangedError("Playlist changed. Run again to preview its state.")
     entries: list[PlaylistEntry] = []
     response = sp.playlist_items(playlist_id)
     while response:
@@ -101,6 +101,26 @@ def read_playlist_entries(
         response = sp.next(response) if response["next"] else None
     require_playlist_snapshot(sp, playlist_id, snapshot)
     return snapshot, entries
+
+
+def verify_playlist_entries(
+    sp: spotipy.Spotify,
+    playlist_id: str,
+    matches: Callable[[list[PlaylistEntry]], bool],
+) -> int:
+    # The items and snapshot endpoints can expose a write at different times.
+    for delay in _PROPAGATION_DELAYS:
+        if delay:
+            sleep(delay)
+        try:
+            _, entries = read_playlist_entries(sp, playlist_id)
+        except PlaylistChangedError:
+            continue
+        if matches(entries):
+            return len(entries)
+    raise PlaylistChangedError(
+        "Final playlist order or item count does not match the plan."
+    )
 
 
 def _to_track(t: dict[str, Any]) -> Track:
@@ -250,7 +270,7 @@ def add_tracks(
     uris: list[str],
     *,
     snapshot_id: str | None = None,
-) -> str | None:
+) -> None:
     """Add tracks to a playlist (max 100 per request)."""
     previous: set[str] = set()
     for i in range(0, len(uris), 100):
@@ -260,9 +280,6 @@ def add_tracks(
         result = sp.playlist_add_items(playlist_id, uris[i : i + 100])
         if snapshot_id is not None:
             snapshot_id = result["snapshot_id"]
-    if snapshot_id is not None:
-        require_playlist_snapshot(sp, playlist_id, snapshot_id, previous=previous)
-    return snapshot_id
 
 
 def remove_tracks(sp: spotipy.Spotify, playlist_id: str, uris: list[str]) -> None:
