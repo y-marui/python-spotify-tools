@@ -27,6 +27,21 @@ def compute_moves(current: list[_Item], target: list[_Item]) -> list[tuple[int, 
     return moves
 
 
+def combine_adjacent_moves(
+    moves: list[tuple[int, int]],
+) -> list[tuple[int, int, int]]:
+    """Combine forward moves of consecutive items into a single range move."""
+    ranges: list[tuple[int, int, int]] = []
+    for source, target in moves:
+        if ranges:
+            start, destination, length = ranges[-1]
+            if source == start + length and target == destination + length:
+                ranges[-1] = (start, destination, length + 1)
+                continue
+        ranges.append((source, target, 1))
+    return ranges
+
+
 def apply_moves(
     sp: spotipy.Spotify,
     playlist_id: str,
@@ -37,7 +52,12 @@ def apply_moves(
     """Execute precomputed (from_index, to_index) moves against a live playlist."""
     guarded = snapshot_id is not None
     previous: set[str] = set()
-    for from_idx, to_idx in moves:
+    ranges = (
+        combine_adjacent_moves(moves)
+        if guarded
+        else [(source, target, 1) for source, target in moves]
+    )
+    for from_idx, to_idx, length in ranges:
         if guarded and snapshot_id is not None:
             require_playlist_snapshot(sp, playlist_id, snapshot_id, previous=previous)
             previous.add(snapshot_id)
@@ -46,7 +66,7 @@ def apply_moves(
             playlist_id,
             range_start=from_idx,
             insert_before=insert_before,
-            range_length=1,
+            range_length=length,
             snapshot_id=snapshot_id,
         )
         snapshot_id = result["snapshot_id"]

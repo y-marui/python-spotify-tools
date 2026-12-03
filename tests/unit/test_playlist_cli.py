@@ -443,6 +443,7 @@ class TrackSpotify(FakeSpotify):
         self.add_snapshot_reads: list[str] = []
         self.stale_items_once = False
         self.moves: list[tuple[int, int]] = []
+        self.range_lengths: list[int] = []
 
     def playlist(self, playlist_id: str, fields: str | None = None) -> dict[str, Any]:
         snapshot = str(self.version)
@@ -477,9 +478,11 @@ class TrackSpotify(FakeSpotify):
         snapshot_id: str,
     ) -> dict[str, str]:
         assert snapshot_id == str(self.version)
-        assert range_length == 1
         self.moves.append((range_start, insert_before))
-        self.rows.insert(insert_before, self.rows.pop(range_start))
+        self.range_lengths.append(range_length)
+        moved = self.rows[range_start : range_start + range_length]
+        del self.rows[range_start : range_start + range_length]
+        self.rows[insert_before:insert_before] = moved
         self.snapshot_reads = self.move_snapshot_reads.copy()
         self.version += 1
         return {"snapshot_id": str(self.version)}
@@ -626,3 +629,17 @@ def test_add_verifies_visible_items_when_final_snapshot_is_still_stale(
     assert sp.version == 1
     assert waits == [0.25]
     assert sp.snapshot_reads == ["0"] * 6
+
+
+def test_reorder_moves_consecutive_movements_with_one_spotify_write(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sp = TrackSpotify([_uri(i) for i in range(1, 6)])
+    _use_track_client(monkeypatch, sp)
+
+    result = runner.invoke(app, ["reorder", "abc", _uri(3), _uri(4), _uri(5), "--yes"])
+
+    assert result.exit_code == 0, result.output
+    assert sp.moves == [(2, 0)]
+    assert sp.range_lengths == [3]
+    assert [row["item"]["uri"] for row in sp.rows] == [_uri(i) for i in (3, 4, 5, 1, 2)]
