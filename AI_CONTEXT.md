@@ -110,6 +110,7 @@ API → Service → Repository
 | `docs/architecture.md` | モジュール構成・依存関係 | 更新可 |
 | `docs/development_rules.md` | 作業前の確認・設計とコーディング規則・ブランチ運用・開発フロー・タスク別手順・make/CI/pre-commit | 更新可 |
 | `docs/guardrails.md` | 変更してはいけない範囲 | 更新可（変更自体は Issue 経由） |
+| `docs/playlist-groups.md` | Playlist Groups の設定ファイル・フェイルセーフ挙動・既知の制約 | 更新可 |
 | `docs/dev-charter/` | 開発憲章（git subtree） | **禁止**（直接編集しない。変更は dev-charter 本体に Issue を立てる） |
 
 # core.hooksPath が設定済みの場合は pre-commit install 不要
